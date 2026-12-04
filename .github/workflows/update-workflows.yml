@@ -1,62 +1,39 @@
-name: Update releaser worflows
-
+name: Auto Generate Lessons List
 on:
+  push:
   workflow_dispatch:
-  schedule:
-    # Monthly on the 23th
-    - cron: '0 2 23 * *'
-
+permissions:
+  contents: write
 jobs:
-  releaser_workflows:
-    name: Update releaser workflows
+  build:
     runs-on: ubuntu-latest
-
-    permissions:
-      contents: write
-      pull-requests: write
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-      - run: |
-          set -eux
-          wget -O prep-release.yml https://raw.githubusercontent.com/jupyter-server/jupyter_releaser/main/example-workflows/prep-release.yml
-          wget -O publish-release.yml https://raw.githubusercontent.com/jupyter-server/jupyter_releaser/main/example-workflows/publish-release.yml
-        working-directory: template/.github/workflows
-
-      - name: List files changed
-        id: files-changed
-        shell: bash -l {0}
+      - uses: actions/checkout@v4
+      - name: Generate lessons.json
         run: |
-          set -ex
-          export CHANGES=$(git status --porcelain | tee /tmp/modified.log | wc -l)
-          cat /tmp/modified.log
-
-          echo "N_CHANGES=${CHANGES}" >> $GITHUB_OUTPUT
-
-          git diff
-
-      - name: Commit any changes
-        if: steps.files-changed.outputs.N_CHANGES != '0'
-        shell: bash -l {0}
+          python3 -c '
+          import os, json, re, urllib.parse
+          lessons = []
+          if os.path.isdir("lessons"):
+              files = sorted([f for f in os.listdir("lessons") if f.lower().endswith(".html")],
+                             key=lambda s: [int(t) if t.isdigit() else t.lower() for t in re.split(r"(\d+)", s)])
+              for f in files:
+                  path = os.path.join("lessons", f)
+                  with open(path, "r", encoding="utf-8", errors="ignore") as fp:
+                      html = fp.read()
+                  m = re.search(r"<title>(.*?)</title>", html, re.I | re.S) or re.search(r"<h1[^>]*>(.*?)</h1>", html, re.I | re.S)
+                  slug = re.sub(r"\.html$", "", f, flags=re.I)
+                  title = re.sub(r"<[^>]+>", "", m.group(1)).strip() if m else slug
+                  title = re.sub(r"\s*[—|-]\s*স্ব-শিক্ষণ সহায়িকা.*$", "", title).strip()
+                  safe_id = re.sub(r"[^\w\-]+", "-", slug.lower()).strip("-")
+                  lessons.append({"id": safe_id, "title": title, "file": f"lessons/{urllib.parse.quote(f)}"})
+          with open("lessons.json", "w", encoding="utf-8") as out:
+              json.dump(lessons, out, ensure_ascii=False, indent=2)
+          '
+      - name: Commit lessons.json
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-
-          git pull --no-tags
-
-          export SHA=$(git rev-parse --short HEAD)
-          export BRANCH_NAME=new-releaser-workflows-${SHA}
-          git checkout -b "${BRANCH_NAME}"
-
-          # Needed for hub to create the pull request correctly
-          # Ref: https://github.com/github/hub/issues/1538 https://github.com/github/hub/pull/1705
-          git remote set-head origin --auto
-
-          git add *
-          git commit -m "Automatic update of the releaser workflows"
-
-          git push --set-upstream origin "${BRANCH_NAME}"
-          gh pr create -B "main" -t "Updated releaser workflows available at ${SHA}" -b "Update releaser workflows from official GitHub repository"
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          git add lessons.json
+          git diff --cached --quiet || git commit -m "Auto-update lessons.json"
+          git push
